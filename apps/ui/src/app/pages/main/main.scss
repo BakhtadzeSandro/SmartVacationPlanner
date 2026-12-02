@@ -4,6 +4,9 @@
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  // Safety net: a transient overflow (e.g. a dropdown panel while it closes)
+  // must never make the whole page scroll sideways.
+  overflow-x: clip;
 }
 
 .floating-content {

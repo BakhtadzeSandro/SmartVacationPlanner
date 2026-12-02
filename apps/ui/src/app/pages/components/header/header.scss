@@ -47,12 +47,37 @@
   flex-shrink: 0;
 }
 
+// Fixed widths: the selects must not resize with the selected label, otherwise
+// the header shifts every time the country or region changes.
 .country-select {
-  min-width: 220px;
+  width: 260px;
 }
 
 .subdivision-select {
-  min-width: 180px;
+  width: 220px;
+}
+
+// Keep the dropdown panel exactly as wide as its select. By default it grows to
+// the longest option and then sticks out past the window edge, which makes the
+// whole page scroll sideways. Long names wrap instead.
+.country-select,
+.subdivision-select {
+  ::ng-deep {
+    .p-overlay {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .p-select-overlay {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .p-select-option {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
 }
 
 .country-error {
