@@ -23,7 +23,7 @@
         </div>
       } @else {
         @if (countryState.subdivisionsLoading()) {
-          <p-skeleton width="160px" height="40px" />
+          <p-skeleton width="180px" height="40px" />
         } @else if (countryState.subdivisions().length > 0) {
           <p-select
             [options]="countryState.subdivisions()"

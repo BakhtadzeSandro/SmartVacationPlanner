@@ -44,6 +44,7 @@
       "NoResults": "No vacation options found for the selected period and PTO days.",
       "NoResultsWeekendHolidays": "Plot twist: all your public holidays fall on weekends this period. The calendar gods owe you one.",
       "MidWeekHint": "{{count}} more option(s) available if you enable mid-week vacation starts.",
+      "ShowMore": "Show more ({{count}} hidden)",
       "PtoBudget": "PTO Budget",
       "AutoOptimize": "Auto-Optimize",
       "ClearSelection": "Clear selection",

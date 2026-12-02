@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
-import { Observable, of, map, tap, catchError } from 'rxjs';
+import { Observable, of, map, tap, catchError, timeout } from 'rxjs';
 import {
   CountryOption,
   PublicHoliday,
@@ -20,7 +20,7 @@ export class ConfigurationService {
   private subdivisionsCache = new Map<string, SubdivisionOption[]>();
 
   getConfiguration<T extends { country_name: string; country_code: string }>() {
-    return this.http.get<T>('https://ipapi.co/json/');
+    return this.http.get<T>('https://ipapi.co/json/').pipe(timeout(4000));
   }
 
   getAvailableCountries(): Observable<CountryOption[]> {
@@ -35,10 +35,23 @@ export class ConfigurationService {
       );
   }
 
-  getPublicHolidays(year: number, countryCode: string) {
-    return this.http.get<PublicHoliday[]>(
-      `https://date.nager.at/api/v3/PublicHolidays/${year}/${countryCode}`,
-    );
+  /**
+   * Nationwide public holidays only. Nager also returns regional entries
+   * (`global: false`) and non-public types (bank, school, observance…) which
+   * are not a day off for everyone, so they must not be treated as free days.
+   */
+  getPublicHolidays(year: number, countryCode: string): Observable<PublicHoliday[]> {
+    return this.http
+      .get<PublicHoliday[] | null>(
+        `https://date.nager.at/api/v3/PublicHolidays/${year}/${countryCode}`,
+      )
+      .pipe(
+        map((holidays) =>
+          (holidays ?? []).filter(
+            (h) => h.global && (!h.types?.length || h.types.includes('Public')),
+          ),
+        ),
+      );
   }
 
   getSubdivisions(countryCode: string): Observable<SubdivisionOption[]> {
@@ -75,29 +88,53 @@ export class ConfigurationService {
       url += `&subdivisionCode=${subdivisionCode}`;
     }
 
-    return this.http.get<OpenHolidayResponse[]>(url).pipe(
+    return this.http.get<OpenHolidayResponse[] | null>(url).pipe(
       map((items) =>
-        items.map((item) => ({
-          date: item.startDate,
-          localName: this.extractName(item.name, 'DE') || this.extractEnglishName(item.name) || '',
-          name: this.extractEnglishName(item.name) || '',
-          countryCode,
-          fixed: false,
-          global: item.nationwide,
-          counties: item.subdivisions?.map((s) => s.code) ?? null,
-          launchYear: null,
-          types: [item.type],
-        })),
+        (items ?? [])
+          // Keep nationwide holidays and the ones that apply to the whole selected
+          // region. The API also returns city-level ones (e.g. Augsburg for DE-BY).
+          .filter(
+            (item) =>
+              item.nationwide ||
+              (!!subdivisionCode &&
+                (item.subdivisions ?? []).some((s) => s.code === subdivisionCode)),
+          )
+          .flatMap((item) =>
+            // A holiday can span several days: one entry per day
+            this.expandDateRange(item.startDate, item.endDate).map((date) => ({
+              date,
+              localName: this.extractEnglishName(item.name) || '',
+              name: this.extractEnglishName(item.name) || '',
+              countryCode,
+              fixed: false,
+              global: item.nationwide,
+              counties: item.subdivisions?.map((s) => s.code) ?? null,
+              launchYear: null,
+              types: [item.type],
+            })),
+          ),
       ),
     );
   }
 
-  private extractEnglishName(names: { language: string; text: string }[]): string {
-    return names.find((n) => n.language === 'EN')?.text ?? names[0]?.text ?? '';
+  private expandDateRange(startDate: string, endDate: string): string[] {
+    if (!endDate || endDate <= startDate) return [startDate];
+
+    const dates: string[] = [];
+    const d = new Date(startDate + 'T00:00:00');
+    const end = new Date(endDate + 'T00:00:00');
+    // Guard against bad data producing a huge range
+    for (let i = 0; d <= end && i < 31; i++) {
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      dates.push(`${d.getFullYear()}-${m}-${day}`);
+      d.setDate(d.getDate() + 1);
+    }
+    return dates;
   }
 
-  private extractName(names: { language: string; text: string }[], lang: string): string {
-    return names.find((n) => n.language === lang)?.text ?? '';
+  private extractEnglishName(names: { language: string; text: string }[]): string {
+    return names.find((n) => n.language === 'EN')?.text ?? names[0]?.text ?? '';
   }
 
   getMinimumLeave(countryName: string): Observable<{ minimumLeaveDays: number | null }> {

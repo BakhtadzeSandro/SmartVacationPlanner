@@ -260,6 +260,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
 }
 
 .holiday-tag {
@@ -268,7 +269,9 @@
   background-color: var(--bg-holiday-tag);
   padding: 2px 6px;
   border-radius: 4px;
-  white-space: nowrap;
+  // Long holiday names wrap inside the card instead of overflowing it
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .no-results {
@@ -285,4 +288,10 @@
   text-align: center;
   padding: 0 16px 16px;
   margin: 0;
+}
+
+.show-more {
+  display: flex;
+  justify-content: center;
+  padding: 0 16px 16px;
 }

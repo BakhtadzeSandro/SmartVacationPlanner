@@ -46,8 +46,14 @@ export class CalendarOverview {
 
   private readonly holidayTooltipMap = computed(() => {
     const map = new Map<string, string>();
-    for (const [date, holiday] of this.holidayMap()) {
-      map.set(date, holiday.name);
+    // Built from the full list: two holidays can share a date
+    for (const holiday of this.holidays()) {
+      const existing = map.get(holiday.date);
+      if (!existing) {
+        map.set(holiday.date, holiday.name);
+      } else if (!existing.split(' / ').includes(holiday.name)) {
+        map.set(holiday.date, `${existing} / ${holiday.name}`);
+      }
     }
     return map;
   });

@@ -32,6 +32,28 @@
 .configuration-form {
   display: flex;
   flex-direction: column;
+  transition: opacity 0.15s;
+
+  // Holidays are reloading: keep the form in place (no layout jump), just dim it
+  &.is-refreshing {
+    opacity: 0.6;
+  }
+}
+
+.holiday-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.holiday-error-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: $font-size-sm;
+  color: var(--text-error);
 }
 
 .form-field {

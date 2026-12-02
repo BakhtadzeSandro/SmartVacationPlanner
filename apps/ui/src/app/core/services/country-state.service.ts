@@ -1,5 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { EMPTY, catchError, forkJoin, finalize } from 'rxjs';
+import { EMPTY, Observable, Subscription, catchError, forkJoin, finalize, map, of } from 'rxjs';
 import { ConfigurationService } from './configuration.service';
 import {
   CountryOption,
@@ -11,6 +11,9 @@ const COUNTRIES_WITH_REGIONAL_HOLIDAYS = new Set([
   'ES', // Spain
   'CH', // Switzerland
 ]);
+
+const COUNTRY_KEY = 'country';
+const SUBDIVISION_KEY = 'subdivision';
 
 @Injectable({ providedIn: 'root' })
 export class CountryStateService {
@@ -28,6 +31,7 @@ export class CountryStateService {
   readonly subdivisionsLoading = signal(false);
 
   private initialized = false;
+  private subdivisionsSub: Subscription | null = null;
 
   initialize(): void {
     if (this.initialized) return;
@@ -35,33 +39,48 @@ export class CountryStateService {
     this.loading.set(true);
     this.error.set(false);
 
+    // A returning visitor keeps their last choice, which also saves an IP lookup
+    // (the lookup service is rate limited).
+    const savedCode = this.readStorage(COUNTRY_KEY);
+    const detectedCode$: Observable<string | null> = savedCode
+      ? of(savedCode)
+      : this.detectCountryCode();
+
     forkJoin({
       countries: this.configurationService.getAvailableCountries(),
-      ipDetect: this.configurationService.getConfiguration().pipe(
-        catchError(() => [null]),
-      ),
+      detectedCode: detectedCode$,
     })
       .pipe(
         catchError(() => {
           this.error.set(true);
+          this.initialized = false;
           return EMPTY;
         }),
         finalize(() => this.loading.set(false)),
       )
-      .subscribe(({ countries, ipDetect }) => {
+      .subscribe(({ countries, detectedCode }) => {
         this.availableCountries.set(countries);
 
-        if (ipDetect) {
-          this.countryCode.set(ipDetect.country_code);
-          this.countryName.set(ipDetect.country_name);
-          this.loadSubdivisions(ipDetect.country_code);
+        // Only accept a country we actually have holiday data for
+        const country =
+          this.findCountry(countries, detectedCode) ??
+          this.findCountry(countries, this.getBrowserRegion());
+
+        if (country) {
+          this.countryCode.set(country.countryCode);
+          this.countryName.set(country.name);
+          this.loadSubdivisions(country.countryCode);
         }
       });
   }
 
   selectCountry(country: CountryOption): void {
+    if (country.countryCode === this.countryCode()) return;
+
     this.countryCode.set(country.countryCode);
     this.countryName.set(country.name);
+    this.writeStorage(COUNTRY_KEY, country.countryCode);
+    this.writeStorage(SUBDIVISION_KEY, '');
     this.clearSubdivision();
     this.loadSubdivisions(country.countryCode);
   }
@@ -69,6 +88,7 @@ export class CountryStateService {
   selectSubdivision(subdivision: SubdivisionOption | null): void {
     this.subdivisionCode.set(subdivision?.code ?? '');
     this.subdivisionName.set(subdivision?.name ?? '');
+    this.writeStorage(SUBDIVISION_KEY, subdivision?.code ?? '');
   }
 
   retry(): void {
@@ -76,18 +96,54 @@ export class CountryStateService {
     this.initialize();
   }
 
+  private detectCountryCode(): Observable<string | null> {
+    return this.configurationService.getConfiguration().pipe(
+      map((response) => response?.country_code ?? null),
+      // The lookup can fail or be rate limited: fall back to the browser locale
+      catchError(() => of(null)),
+    );
+  }
+
+  private findCountry(countries: CountryOption[], code: string | null): CountryOption | null {
+    if (!code) return null;
+    const upper = code.toUpperCase();
+    return countries.find((c) => c.countryCode.toUpperCase() === upper) ?? null;
+  }
+
+  /** Region part of the browser locale, e.g. "DE" for "de-DE". */
+  private getBrowserRegion(): string | null {
+    try {
+      const languages = navigator.languages?.length ? navigator.languages : [navigator.language];
+      for (const lang of languages) {
+        const region = new Intl.Locale(lang).region;
+        if (region) return region;
+      }
+    } catch {
+      // Ignore: no usable locale
+    }
+    return null;
+  }
+
   private loadSubdivisions(countryCode: string): void {
+    // Drop a pending request for the previously selected country, otherwise a
+    // late response would attach its regions to the new country.
+    this.subdivisionsSub?.unsubscribe();
+    this.subdivisionsSub = null;
+    this.subdivisionsLoading.set(false);
+
     if (!COUNTRIES_WITH_REGIONAL_HOLIDAYS.has(countryCode)) return;
 
     this.subdivisionsLoading.set(true);
-    this.configurationService
+    this.subdivisionsSub = this.configurationService
       .getSubdivisions(countryCode)
       .pipe(finalize(() => this.subdivisionsLoading.set(false)))
       .subscribe((result) => {
         this.subdivisions.set(result);
         if (result.length > 0) {
-          this.subdivisionCode.set(result[0].code);
-          this.subdivisionName.set(result[0].name);
+          const savedCode = this.readStorage(SUBDIVISION_KEY);
+          const selected = result.find((s) => s.code === savedCode) ?? result[0];
+          this.subdivisionCode.set(selected.code);
+          this.subdivisionName.set(selected.name);
         }
       });
   }
@@ -96,5 +152,25 @@ export class CountryStateService {
     this.subdivisions.set([]);
     this.subdivisionCode.set('');
     this.subdivisionName.set('');
+  }
+
+  private readStorage(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  private writeStorage(key: string, value: string): void {
+    try {
+      if (value) {
+        localStorage.setItem(key, value);
+      } else {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // Storage can be unavailable (private mode): the choice just isn't remembered
+    }
   }
 }

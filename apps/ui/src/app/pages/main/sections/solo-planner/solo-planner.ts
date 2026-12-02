@@ -6,7 +6,6 @@ import { VacationResults } from '../../../components/vacation-results/vacation-r
 import { PublicHoliday, VacationSearchParams } from '../../../components/configuration/configuration.model';
 import {
   areOptionsCompatible,
-  doOptionsOverlap,
   findOptimalCombination,
   findOptimalVacations,
   VacationOption,
@@ -28,6 +27,7 @@ export class SoloPlanner {
   readonly hasSearched = signal(false);
   readonly midWeekFilteredCount = signal(0);
   readonly allHolidaysOnWeekends = signal(false);
+  readonly minGapDays = signal(0);
 
   private lastSearchParams: VacationSearchParams | null = null;
 
@@ -82,10 +82,12 @@ export class SoloPlanner {
     this.vacationResults.set(filtered);
     this.selectedOptions.set([]);
     this.ptoBudget.set(params.ptoDays);
+    this.minGapDays.set(params.minGapDays);
     this.hasSearched.set(true);
 
     if (filtered.length === 0) {
-      const holidays = this.holidays();
+      // The list also holds next year's holidays (for breaks across New Year)
+      const holidays = this.holidays().filter((h) => h.date.startsWith(`${params.year}-`));
       const periodHolidays = holidays.filter((h) => {
         const d = new Date(h.date + 'T00:00:00');
         const month = d.getMonth();
@@ -113,7 +115,7 @@ export class SoloPlanner {
       return;
     }
 
-    const minGapDays = this.lastSearchParams?.minGapDays ?? 0;
+    const minGapDays = this.minGapDays();
     const incompatible = current.some(o => !areOptionsCompatible(o, option, minGapDays));
     if (incompatible) return;
 
@@ -123,7 +125,7 @@ export class SoloPlanner {
   }
 
   onAutoOptimize(): void {
-    const minGapDays = this.lastSearchParams?.minGapDays ?? 0;
+    const minGapDays = this.minGapDays();
     const optimal = findOptimalCombination(this.vacationResults(), this.ptoBudget(), minGapDays);
     this.selectedOptions.set(optimal);
   }

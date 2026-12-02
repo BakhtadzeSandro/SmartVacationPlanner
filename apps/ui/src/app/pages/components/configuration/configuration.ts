@@ -22,7 +22,15 @@ import {
   SelectOption,
   VacationSearchParams,
 } from './configuration.model';
-import { EMPTY, catchError, debounceTime, forkJoin, finalize, merge, tap } from 'rxjs';
+import { Subject, catchError, debounceTime, forkJoin, map, merge, of, switchMap } from 'rxjs';
+
+interface HolidayLoadRequest {
+  countryCode: string;
+  countryName: string;
+  /** `undefined` = country without regions (Nager), otherwise OpenHolidays */
+  subdivisionCode: string | undefined;
+  year: number;
+}
 
 const PERIOD_MONTHS: Record<string, number[]> = {
   'all-year': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
@@ -64,7 +72,16 @@ export class Configuration implements OnInit {
   readonly minimumLeaveDays = signal<number | null>(null);
   readonly holidaysLoading = signal(false);
   readonly holidayError = signal(false);
-  readonly loading = computed(() => this.countryState.loading() || this.holidaysLoading());
+  private readonly hasLoadedOnce = signal(false);
+  // The skeleton is only for the very first load. Later reloads (country, region
+  // or year change) keep the form in place so the layout doesn't jump.
+  readonly loading = computed(
+    () => this.countryState.loading() || (this.holidaysLoading() && !this.hasLoadedOnce()),
+  );
+
+  private readonly loadRequest$ = new Subject<HolidayLoadRequest>();
+  private lastLoadRequest: HolidayLoadRequest | null = null;
+  private leaveAppliedForCountry = '';
 
   readonly yearChange = output<number>();
   readonly holidaysChange = output<PublicHoliday[]>();
@@ -86,6 +103,8 @@ export class Configuration implements OnInit {
   ];
 
   constructor() {
+    this.listenToLoadRequests();
+
     effect(() => {
       const code = this.countryState.countryCode();
       const name = this.countryState.countryName();
@@ -94,8 +113,92 @@ export class Configuration implements OnInit {
 
       const subdivisionCode = this.countryState.subdivisionCode();
       const hasSubdivisions = this.countryState.subdivisions().length > 0;
-      this.loadCountryData(code, name, hasSubdivisions ? subdivisionCode : undefined);
+      this.requestHolidays({
+        countryCode: code,
+        countryName: name,
+        subdivisionCode: hasSubdivisions ? subdivisionCode : undefined,
+        year: this.configForm.controls.year.value,
+      });
     });
+  }
+
+  retryHolidays(): void {
+    if (this.lastLoadRequest) {
+      this.requestHolidays(this.lastLoadRequest);
+    }
+  }
+
+  private requestHolidays(request: HolidayLoadRequest): void {
+    this.lastLoadRequest = request;
+    this.loadRequest$.next(request);
+  }
+
+  private fetchHolidays(request: HolidayLoadRequest, year: number) {
+    return request.subdivisionCode !== undefined
+      ? this.configurationService.getOpenHolidays(
+          year,
+          request.countryCode,
+          request.subdivisionCode || undefined,
+        )
+      : this.configurationService.getPublicHolidays(year, request.countryCode);
+  }
+
+  private listenToLoadRequests(): void {
+    this.loadRequest$
+      .pipe(
+        // switchMap drops the previous request, so a slow response for an old
+        // country/year can never overwrite the current one.
+        switchMap((request) => {
+          this.holidaysLoading.set(true);
+          this.holidayError.set(false);
+
+          return forkJoin({
+            holidays: this.fetchHolidays(request, request.year),
+            // Next year's holidays let the optimizer bridge across New Year.
+            // Optional: without them the year simply ends on Dec 31.
+            nextYearHolidays: this.fetchHolidays(request, request.year + 1).pipe(
+              catchError(() => of<PublicHoliday[]>([])),
+            ),
+            leave: this.configurationService.getMinimumLeave(request.countryName),
+          }).pipe(
+            map((data) => ({ request, data })),
+            catchError(() => of({ request, data: null })),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ request, data }) => {
+        this.holidaysLoading.set(false);
+        this.hasLoadedOnce.set(true);
+
+        if (!data) {
+          // Don't leave the previous country's holidays on screen
+          this.holidayError.set(true);
+          this.holidaysChange.emit([]);
+          return;
+        }
+
+        this.holidaysChange.emit([...data.holidays, ...data.nextYearHolidays]);
+        this.applyMinimumLeave(request.countryCode, data.leave.minimumLeaveDays);
+      });
+  }
+
+  private applyMinimumLeave(countryCode: string, minimumLeaveDays: number | null): void {
+    this.minimumLeaveDays.set(minimumLeaveDays);
+
+    // Prefill only when the country changes, not on region/year reloads
+    if (this.leaveAppliedForCountry === countryCode) return;
+    this.leaveAppliedForCountry = countryCode;
+
+    // Some countries have no statutory minimum (0): keep the current values
+    if (minimumLeaveDays === null || minimumLeaveDays < 1) return;
+
+    // Never overwrite numbers the user typed
+    const { ptoDays, maxPtoDays } = this.configForm.controls;
+    if (ptoDays.dirty || maxPtoDays.dirty) return;
+
+    ptoDays.setValue(Math.min(minimumLeaveDays, 50));
+    maxPtoDays.setValue(Math.min(minimumLeaveDays, 10));
   }
 
   private loadPeriodFilters(): void {
@@ -153,42 +256,6 @@ export class Configuration implements OnInit {
       enableMidWeekStarts,
       minGapDays,
     });
-  }
-
-  private loadCountryData(
-    countryCode: string,
-    countryName: string,
-    subdivisionCode?: string,
-  ): void {
-    const currentYear = this.configForm.controls.year.value;
-    this.holidaysLoading.set(true);
-    this.holidayError.set(false);
-
-    const holidays$ = subdivisionCode !== undefined
-      ? this.configurationService.getOpenHolidays(currentYear, countryCode, subdivisionCode || undefined)
-      : this.configurationService.getPublicHolidays(currentYear, countryCode);
-
-    forkJoin({
-      holidays: holidays$,
-      leave: this.configurationService.getMinimumLeave(countryName),
-    })
-      .pipe(
-        tap(({ holidays, leave }) => {
-          this.holidaysChange.emit(holidays);
-          this.minimumLeaveDays.set(leave.minimumLeaveDays);
-          if (leave.minimumLeaveDays !== null) {
-            this.configForm.controls.ptoDays.setValue(leave.minimumLeaveDays);
-            this.configForm.controls.maxPtoDays.setValue(Math.min(leave.minimumLeaveDays, 10));
-          }
-        }),
-        catchError(() => {
-          this.holidayError.set(true);
-          return EMPTY;
-        }),
-        finalize(() => this.holidaysLoading.set(false)),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe();
   }
 
   private buildForm(): FormGroup<ConfigurationForm> {
@@ -265,29 +332,9 @@ export class Configuration implements OnInit {
   }
 
   private refreshHolidays(year: number): void {
-    const code = this.countryState.countryCode();
-    if (!code) return;
-
-    const hasSubdivisions = this.countryState.subdivisions().length > 0;
-    const subdivisionCode = this.countryState.subdivisionCode();
-
-    const holidays$ = hasSubdivisions
-      ? this.configurationService.getOpenHolidays(year, code, subdivisionCode || undefined)
-      : this.configurationService.getPublicHolidays(year, code);
-
-    this.holidaysLoading.set(true);
-    holidays$
-      .pipe(
-        catchError(() => {
-          this.holidayError.set(true);
-          return EMPTY;
-        }),
-        finalize(() => this.holidaysLoading.set(false)),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((response) => {
-        this.holidaysChange.emit(response);
-      });
+    if (this.lastLoadRequest) {
+      this.requestHolidays({ ...this.lastLoadRequest, year });
+    }
   }
 
   ngOnInit(): void {

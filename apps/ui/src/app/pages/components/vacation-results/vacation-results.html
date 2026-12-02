@@ -52,11 +52,11 @@
         </div>
       </div>
 
-      <div class="vacation-results-list" role="list">
-        @for (option of sortedResults(); track option.startDate + option.endDate) {
+      <div class="vacation-results-list">
+        @for (option of visibleResults(); track option.startDate + option.endDate) {
           <div
             class="vacation-card"
-            role="listitem button"
+            role="button"
             [tabindex]="isDisabled(option) ? -1 : 0"
             [class.selected]="isSelected(option)"
             [class.disabled]="isDisabled(option)"
@@ -90,6 +90,16 @@
           </div>
         }
       </div>
+      @if (hiddenCount() > 0) {
+        <div class="show-more">
+          <button type="button" class="btn-clear-selection" (click)="showMore()">
+            {{ 'SoloPlanner.Results.ShowMore' | translate: { count: hiddenCount() } }}
+          </button>
+        </div>
+      }
+      @if (midWeekFilteredCount() > 0) {
+        <p class="mid-week-hint">{{ 'SoloPlanner.Results.MidWeekHint' | translate:{ count: midWeekFilteredCount() } }}</p>
+      }
     } @else {
       @if (allHolidaysOnWeekends()) {
         <p class="no-results">{{ 'SoloPlanner.Results.NoResultsWeekendHolidays' | translate }}</p>

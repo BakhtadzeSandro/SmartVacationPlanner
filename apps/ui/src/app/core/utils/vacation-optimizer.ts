@@ -46,6 +46,11 @@ function getMonthsForPeriod(periodFilter: string): number[] | null {
   }
 }
 
+// A leading weekend can start in the previous year (e.g. Sat Dec 30 – Mon Jan 1)
+const YEAR_START_LOOKBACK_DAYS = 7;
+// How far into the next year a vacation may run (needs next year's holidays)
+const YEAR_END_LOOKAHEAD_DAYS = 31;
+
 interface Cluster {
   start: Date;
   end: Date;
@@ -71,13 +76,23 @@ export function findOptimalVacations(
   const holidayNameMap = new Map<string, string>();
   for (const h of holidays) {
     holidaySet.add(h.date);
-    holidayNameMap.set(h.date, h.name);
+    // Two holidays can share a date: keep both names
+    const existing = holidayNameMap.get(h.date);
+    if (!existing) {
+      holidayNameMap.set(h.date, h.name);
+    } else if (!existing.split(' / ').includes(h.name)) {
+      holidayNameMap.set(h.date, `${existing} / ${h.name}`);
+    }
   }
 
-  // Build free-day set for the year
+  // Build free-day set. The scan window is wider than the calendar year so that
+  // breaks crossing a year boundary (Christmas into New Year) are not cut off.
+  // A vacation belongs to the selected year when its first PTO day is in it.
   const freeDays = new Set<string>();
-  const startOfYear = new Date(year, 0, 1);
-  const endOfYear = new Date(year, 11, 31);
+  const startOfYear = new Date(year, 0, 1 - YEAR_START_LOOKBACK_DAYS);
+  const endOfYear = new Date(year + 1, 0, YEAR_END_LOOKAHEAD_DAYS);
+  const yearStartStr = `${year}-01-01`;
+  const yearEndStr = `${year}-12-31`;
 
   for (let d = new Date(startOfYear); d <= endOfYear; d = addDays(d, 1)) {
     const dow = d.getDay();
@@ -123,6 +138,11 @@ export function findOptimalVacations(
 
   for (let i = 0; i < gaps.length; i++) {
     let ptoUsed = 0;
+
+    // The first PTO day decides which year the vacation belongs to
+    const firstPtoStr = formatDate(gaps[i].start);
+    if (firstPtoStr < yearStartStr) continue;
+    if (firstPtoStr > yearEndStr) break;
 
     for (let j = i; j < gaps.length; j++) {
       ptoUsed += gaps[j].days;
@@ -191,7 +211,7 @@ export function findOptimalVacations(
     });
   }
 
-  return filtered.slice(0, 50);
+  return filtered;
 }
 
 export function doOptionsOverlap(a: VacationOption, b: VacationOption): boolean {
